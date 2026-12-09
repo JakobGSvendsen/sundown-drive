@@ -1,0 +1,23 @@
+# title, change song, start, count down, drive, steer, shift, crash into the roadside, home
+300 shot
+500 enc 0 1
+900 btn 12
+1500 shot
+1600 down 12
+5500 btn 11
+8000 shot
+9000 down 1
+9600 up 1
+10000 down 0
+10600 up 0
+12000 down 0
+14000 shot
+15000 up 0
+16000 enc 2 1
+17000 shot
+18000 up 12
+18100 down 13
+19000 up 13
+19500 btn 8
+20000 shot
+24500 end

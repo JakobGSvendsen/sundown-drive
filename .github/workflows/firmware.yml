@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SUNDOWN DRIVE: the FM-1 firmware package (build/drive.fwsc) on every push and by hand, as a downloadable artifact.
+# The JieLi toolchain comes from JieLi's package server (tools/get_toolchain.sh); the three SDK files the package
+# needs from the AC79 SDK (a sparse checkout of cpu/wl82/tools: GitHub, else Gitee).
+name: firmware
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Host tests (the game, the screens, the chip's rules)
+        run: |
+          pip install Pillow
+          tests/run_host.sh
+      - name: Fuzz (random sessions under the address and undefined-behaviour sanitizers)
+        run: tests/fuzz.sh 8 10000
+      - name: JieLi toolchain
+        run: |
+          tools/get_toolchain.sh "$HOME/.jieli"
+          echo "JIELI_TOOLCHAIN=$HOME/.jieli/toolchain" >> "$GITHUB_ENV"
+      - name: AC79 SDK V1.2.1 (the package's three files, checked against tools/build.py's hashes)
+        run: |
+          # The package carries the SDK's boot loader (uboot.boot): only the tested V1.2.1 files go in. Every tag and
+          # branch of JieLi's Gitee repo is tried (V1.2.1 first) until all three match; none matching fails the build.
+          URL=https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git
+          git init -q "$HOME/ac79" && cd "$HOME/ac79"
+          git remote add o "$URL"
+          git sparse-checkout set cpu/wl82/tools
+          refs=$(git ls-remote --tags --heads "$URL" | awk '{print $2}' | grep -v '\^{}')
+          echo "$refs"
+          ok=
+          for ref in $(echo "$refs" | grep -E '1[._]2[._]1') $(echo "$refs" | grep -vE '1[._]2[._]1' | sort -rV); do
+            git fetch -q --depth 1 --filter=blob:none o "$ref" && git checkout -q -f FETCH_HEAD || continue
+            if printf '%s  %s\n' \
+                 4e3b4c220dc96641cb5a723f41e68ce41d5261ae9434bb33fbd7f2c59976ded4 cpu/wl82/tools/uboot.boot \
+                 276579954f076886a6a7694f65dc71c034a63a2c204b76749065c0ac7b010d1b cpu/wl82/tools/cfg_tool.bin \
+                 41167491bffed4651750719c973d2758adeb9021a5670d02d6a53c85ed80ea7d cpu/wl82/tools/cfg/eq_cfg_hw.bin \
+               | sha256sum -c --quiet; then ok=$ref; break; fi
+          done
+          [ -n "$ok" ] || { echo "::error::no ref of $URL has the V1.2.1 SDK files"; exit 1; }
+          echo "SDK files from $ok"
+          echo "AC79_SDK=$HOME/ac79" >> "$GITHUB_ENV"
+      - name: "Build (fails on the chip's rules - float, 64-bit division, ROM addresses, sizes)"
+        run: |
+          ./build.sh 2>&1 | tee build.log
+          ! grep -q "differs from AC79NN_SDK" build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sundown-drive-firmware
+          path: |
+            build/drive.fwsc
+            build/drive.bin
+            build/host/*.wav
+            build/host/*.png

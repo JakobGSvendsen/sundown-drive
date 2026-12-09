@@ -1,0 +1,3 @@
+build/
+firmware/gen/songs.h
+__pycache__/
