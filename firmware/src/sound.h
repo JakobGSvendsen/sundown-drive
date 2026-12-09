@@ -11,7 +11,7 @@ static struct {
     volatile uint16_t beep_hz;               /* start a beep: written by the main loop, taken here */
     volatile uint16_t beep_ms;
     volatile uint8_t hit;                    /* start a bang: 1 bump, 2 crash */
-} snd = {8, 6, 0, 0, 0, 0, 0, 0};
+} snd = {8, 5, 0, 0, 0, 0, 0, 0};
 
 static struct {
     uint32_t ph1, ph2, inc, noise, bph, binc;
@@ -28,7 +28,7 @@ static inline int32_t snd_clip(int32_t x)
 static void snd_block(int32_t *lr, uint32_t n)
 {
     uint32_t i, target = (uint32_t)snd.rpm_hz * 97392u;        /* 2^32 / 44100 */
-    int32_t mv = snd.music * 24, ev = snd.engine * (snd.load ? 28 : 18), rough = snd.rough ? 1 : 0;
+    int32_t mv = snd.music * 44, ev = snd.engine * (snd.load ? 28 : 18), rough = snd.rough ? 1 : 0;
     if (snd.hit) { sv.bang = snd.hit > 1 ? 14000 : 7000; sv.bang_dec = snd.hit > 1 ? 1 : 3; snd.hit = 0; }
     if (snd.beep_hz) {
         sv.binc = (uint32_t)snd.beep_hz * 97392u;

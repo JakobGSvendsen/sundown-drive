@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""SUNDOWN DRIVE's three songs, written here note by note, every sample synthesized here (the instrument code is
-Turbo Radio's). Writes songs/*.mod and firmware/gen/songs.h.
+"""SUNDOWN DRIVE's three synthwave tracks, written here note by note, every instrument synthesized here. Writes
+songs/*.mod (4-channel ProTracker) and firmware/gen/songs.h. Plain Python, no packages.
 
   tools/make_music.py
 """
@@ -11,90 +11,135 @@ import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-RATE = 8287                       # Paula at C-2 (period 428), PAL
+RATE = 16574                       # Paula at period 214 ("C-3"): every instrument is made for that note
+C3, C4 = 130.813, 261.626
 NOTE = {n: i for i, n in enumerate("C- C# D- D# E- F- F# G- G# A- A# B-".split())}
 BASE = [856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
         428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
         214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113]
 
 
-def per(name):                    # "A-2" -> period
+def per(name):
     return BASE[(int(name[2]) - 1) * 12 + NOTE[name[:2]]]
 
 
-def clip8(v):
-    return max(-128, min(127, int(round(v))))
+# ---- synthesis
+def norm(x, peak=127):
+    m = max(abs(v) for v in x) or 1.0
+    return [int(round(v * peak / m)) for v in x]
 
 
-# ---- samples: (name, data bytes, volume, loop start, loop length) in bytes
+def lowpass(x, cutoff, res=0.0, loop=False):
+    """two-pole state-variable; cutoff: Hz, or a function of time. loop: run once first so the seam is silent"""
+    low = band = 0.0
+    out = []
+    for lap in range(2 if loop else 1):
+        out = []
+        f = None if callable(cutoff) else 2 * math.sin(math.pi * cutoff / (2 * RATE))
+        damp = 1.4 - 1.2 * res
+        for i, v in enumerate(x):
+            g = f if f is not None else 2 * math.sin(math.pi * cutoff(i / RATE) / (2 * RATE))
+            for _ in range(2):                               # twice a sample: stays stable up high
+                low += g * band
+                high = v - low - damp * band
+                band += g * high
+            out.append(low)
+    return out
+
+
+def saw(phase):
+    return 2.0 * (phase % 1.0) - 1.0
+
+
+def stack(freqs, n, detune):
+    """detuned saws, each tuned to a whole number of cycles in n samples so the loop has no click"""
+    rng = random.Random(84)
+    x = [0.0] * n
+    for f in freqs:
+        for d in detune:
+            cycles = max(1, round(f * (1 + d) * n / RATE))
+            ph = rng.random()
+            for i in range(n):
+                x[i] += saw(ph + cycles * i / n)
+    return x
+
+
+def kick_wave(n):
+    ph, out = 0.0, []
+    for i in range(n):
+        t = i / RATE
+        ph += (46 + 120 * math.exp(-t * 34)) / RATE
+        out.append(math.tanh(2.2 * math.sin(2 * math.pi * ph)) * math.exp(-t * 11))
+    return out
+
+
 def s_kick():
-    out, ph = [], 0.0
-    for i in range(int(RATE * 0.28)):
-        t = i / RATE
-        f = 45 + 140 * math.exp(-t * 28)
-        ph += 2 * math.pi * f / RATE
-        out.append(clip8(127 * math.sin(ph) * math.exp(-t * 9) + (40 * random.uniform(-1, 1) * math.exp(-t * 300))))
-    return out
+    return norm(kick_wave(int(RATE * 0.26)))
 
 
-def s_snare():
-    out, ph, lp = [], 0.0, 0.0
-    for i in range(int(RATE * 0.22)):
+def s_snare():                     # on top of a kick, with a big short room that is cut off: the gated snare
+    rng = random.Random(1986)
+    n = int(RATE * 0.27)
+    noise = [rng.uniform(-1, 1) for _ in range(n)]
+    body = lowpass(noise, 4200, 0.2)
+    k = kick_wave(n)
+    out = []
+    for i in range(n):
         t = i / RATE
-        ph += 2 * math.pi * 185 / RATE
-        n = random.uniform(-1, 1)
-        lp += (n - lp) * 0.6
-        out.append(clip8(70 * math.sin(ph) * math.exp(-t * 30) + 110 * lp * math.exp(-t * 14)))
-    return out
+        room = 0.55 if t < 0.2 else 0.55 * max(0.0, 1 - (t - 0.2) / 0.05)
+        out.append(body[i] * (1.5 * math.exp(-t * 28) + room) + 0.55 * math.sin(2 * math.pi * 190 * t) * math.exp(-t * 26)
+                   + 0.5 * k[i])
+    return norm(out)
 
 
 def s_hat():
-    out, prev = [], 0.0
-    for i in range(int(RATE * 0.06)):
-        n = random.uniform(-1, 1)
-        hp = n - prev
-        prev = n
-        out.append(clip8(80 * hp * math.exp(-i / RATE * 60)))
-    return out
+    rng = random.Random(7)
+    prev, out = 0.0, []
+    for i in range(int(RATE * 0.07)):
+        v = rng.uniform(-1, 1)
+        out.append((v - prev) * math.exp(-i / RATE * 70))
+        prev = v
+    return norm(out, 100)
 
 
-def cycle(fn, n):
-    return [clip8(fn(i / n)) for i in range(n)]
+def s_bass():                      # two saws and a sub through a filter that snaps shut
+    n = int(RATE * 0.42)
+    x = [saw(C3 / 2 * i / RATE) + saw(C3 / 2 * 1.007 * i / RATE) + 0.9 * math.sin(math.pi * C3 * i / RATE) for i in range(n)]
+    y = lowpass(x, lambda t: 170 + 1500 * math.exp(-t * 16), 0.45)
+    return norm([v * min(1.0, i / 40) * (1.0 if i < n - 900 else (n - i) / 900) for i, v in enumerate(y)])
 
 
-def s_bass():                     # a 64-sample saw with its top rounded: C at C-1 is C2
-    return cycle(lambda x: 110 * (2 * x - 1) - 30 * math.sin(2 * math.pi * x * 2), 64)
+def s_pad(third):
+    n = 24576
+    chord = [C3, C3 * 2 ** (third / 12), C3 * 2 ** (7 / 12), C3 * 2]
+    return norm(lowpass(stack(chord, n, (-0.008, 0.0, 0.008)), 1900, 0.1, loop=True), 120)
 
 
-def s_lead():                     # a pulse, 25 %, 32 samples (C at C-2 is C4)
-    return cycle(lambda x: 90 if x < 0.25 else -90, 32)
+def s_lead():                      # a wide saw lead: a short bright attack, then a loop
+    n = 16384
+    y = lowpass(stack([C4], n, (-0.006, 0.0, 0.006)), 3400, 0.35, loop=True)
+    return norm(y, 120)
 
 
-def s_pad():                      # two detuned saws over a long loop: a chorus inside the sample
-    n = 2048
-    return [clip8(55 * (2 * ((i * 4 / n) % 1) - 1) + 55 * (2 * ((i * 4.04 / n) % 1) - 1)) for i in range(n)]
+def s_pluck():
+    n = int(RATE * 0.3)
+    x = [saw(C4 * i / RATE) + (0.7 if (C4 * 1.004 * i / RATE) % 1 < 0.5 else -0.7) for i in range(n)]
+    y = lowpass(x, lambda t: 400 + 3800 * math.exp(-t * 18), 0.4)
+    return norm([v * math.exp(-i / RATE * 9) for i, v in enumerate(y)])
 
 
-def s_bell():
-    out = []
-    for i in range(int(RATE * 0.8)):
-        t = i / RATE
-        out.append(clip8(100 * math.sin(2 * math.pi * 523 * t + 2.5 * math.exp(-t * 4) * math.sin(2 * math.pi * 1308 * t)) * math.exp(-t * 3.5)))
-    return out
+KICK, SNARE, HAT, BASS, MINOR, MAJOR, LEAD, PLUCK = range(1, 9)
 
 
 def samples():
-    random.seed(1991)
-    sm = [("kick", s_kick(), 64, 0, 0), ("snare", s_snare(), 56, 0, 0), ("hat", s_hat(), 40, 0, 0)]
-    b = s_bass(); sm.append(("bass saw", b, 52, 0, len(b)))
-    l = s_lead(); sm.append(("lead pulse", l, 44, 0, len(l)))
-    p = s_pad(); sm.append(("pad", p, 34, 0, len(p)))
-    sm.append(("bell", s_bell(), 46, 0, 0))
-    return sm
+    """(name, data, volume, loop start, loop length)"""
+    mi, ma, ld = s_pad(3), s_pad(4), s_lead()
+    return [("kick", s_kick(), 64, 0, 0), ("gated snare", s_snare(), 54, 0, 0), ("hat", s_hat(), 24, 0, 0),
+            ("pulse bass", s_bass(), 50, 0, 0), ("minor pad", mi, 30, 0, len(mi)), ("major pad", ma, 30, 0, len(ma)),
+            ("wide lead", ld, 34, 0, len(ld)), ("pluck", s_pluck(), 30, 0, 0)]
 
 
-# ---- patterns: rows[64][4] = (period, sample, effect, param)
+# ---- patterns: rows[64][4] = (period, sample, effect, param). Channels: drums, bass, pad, lead
 def empty():
     return [[(0, 0, 0, 0) for _ in range(4)] for _ in range(64)]
 
@@ -103,116 +148,116 @@ def put(p, row, ch, note=None, smp=0, fx=0, prm=0):
     p[row][ch] = (per(note) if note else 0, smp, fx, prm)
 
 
-def drums(p, ch_k, ch_s, busy=False):
+def drums(p, snare=True, fill=False):
     for r in range(0, 64, 4):
-        put(p, r, ch_k, "C-2", 1)
-    for r in (4, 12, 20, 28, 36, 44, 52, 60):
-        put(p, r, ch_s, "C-2", 2)
-    for r in range(2, 64, 4):
-        if p[r][ch_s] == (0, 0, 0, 0):
-            put(p, r, ch_s, "C-3", 3)
-    if busy:
-        for r in (58, 59, 61, 62, 63):
-            put(p, r, ch_s, "C-2", 2, 0xC, 20 + (r - 58) * 8)
+        back = snare and r % 8 == 4
+        put(p, r, 0, "C-3", SNARE if back else KICK)
+        put(p, r + 2, 0, "C-3", HAT)
+    if fill:
+        for k, r in enumerate((56, 58, 60, 61, 62, 63)):
+            put(p, r, 0, "C-3", SNARE, 0xC, 22 + k * 8)
 
 
+def bass(p, chords, steps):
+    for bar, (root, _) in enumerate(chords):
+        for r, high in steps:
+            note = root + str(3 if high else 2)
+            put(p, bar * 16 + r, 1, note, BASS)
 
-def up(note, n=1):
-    return note[:2] + str(min(3, int(note[2]) + n))
+
+def pad(p, chords, pump):
+    """one chord a bar; pump: duck it on every beat, as if the kick were pushing it down"""
+    for bar, (root, kind) in enumerate(chords):
+        for beat in range(4):
+            r = bar * 16 + beat * 4
+            if beat == 0:
+                put(p, r, 2, root + ("3" if root[0] in "CDE" else "2"), kind, 0xC if pump else 0, 8 if pump else 0)
+            elif pump:
+                put(p, r, 2, None, 0, 0xC, 8)
+            if pump:
+                put(p, r + 1, 2, None, 0, 0xC, 18)
+                put(p, r + 2, 2, None, 0, 0xC, 27)
+                put(p, r + 3, 2, None, 0, 0xC, 30)
 
 
-def song(title, bpm, chords_a, chords_b, hook_a, hook_b, bass_steps, kick_rows, order_name=None):
-    """chords: four (root, arpeggio); hooks: (row, note, length) over 64 rows; bass_steps: (row in 16, octaves up)"""
-    def bass(p, chords):
-        for i, (root, _) in enumerate(chords):
-            for r, o in bass_steps:
-                put(p, i * 16 + r, 1, root + str(1 + o), 4)
+def arp(p, arps, vol):
+    """sixteenth plucks: four notes a bar, up and round"""
+    for bar, notes in enumerate(arps):
+        for r in range(16):
+            put(p, bar * 16 + r, 3, notes[(0, 1, 2, 3, 2, 1)[r % 6]], PLUCK, 0xC, vol if r % 4 == 0 else vol * 2 // 3)
 
-    def beat(p, fill=False):
-        for bar in range(4):
-            for r in kick_rows:
-                put(p, bar * 16 + r, 0, "C-2", 1)
-            for r in (4, 12):
-                put(p, bar * 16 + r, 3, "C-2", 2)
-            for r in (2, 6, 10, 14):
-                put(p, bar * 16 + r, 3, "C-3", 3)
-        if fill:
-            for k, r in enumerate((57, 59, 61, 62, 63)):
-                put(p, r, 3, "C-2", 2, 0xC, 24 + k * 8)
 
-    def chords_in(p, chords, ch):
-        for i, (root, arp) in enumerate(chords):
-            put(p, i * 16, ch, root + "2", 6, 0x0, arp)
-            for r in range(1, 16):
-                put(p, i * 16 + r, ch, None, 0, 0x0, arp)
+def melody(p, notes):
+    """(row, note, rows): vibrato on the long ones; the gaps answer with a quiet echo"""
+    for k, (row, note, ln) in enumerate(notes):
+        put(p, row, 3, note, LEAD)
+        for r in range(row + 1, row + ln):
+            put(p, r, 3, None, 0, 0x4 if r > row + 2 else 0, 0x43 if r > row + 2 else 0)
+        end = row + ln
+        nxt = notes[k + 1][0] if k + 1 < len(notes) else 64
+        if end < nxt:
+            put(p, end, 3, None, 0, 0xC, 0)
+        if end + 1 < nxt:
+            put(p, end + 1, 3, note, LEAD, 0xC, 11)
+        if end + 2 < nxt:
+            put(p, end + 2, 3, None, 0, 0xC, 0)
 
-    def hook(p, notes, smp, ch=2):
-        for row, note, ln in notes:
-            put(p, row, ch, note, smp)
-            for k in range(2, ln):
-                put(p, row + k, ch, None, 0, 0x4, 0x35 if k == 2 else 0)
 
-    intro = empty()
-    chords_in(intro, chords_a, 2)
-    bass(intro, chords_a)
-    for r in range(48, 64, 2):
-        put(intro, r, 3, "C-3", 3, 0xC, 10 + (r - 48) * 3)
+def song(title, bpm, chords, arps, verse_tune, hook, steps):
+    def part(drum=None, low=False, pump=False, top=None):
+        p = empty()
+        if drum:
+            drums(p, snare=drum != "kick", fill=drum == "fill")
+        if low:
+            bass(p, chords, steps)
+        pad(p, chords, pump)
+        if top:
+            top(p)
+        return p
+
+    intro = part(top=lambda p: arp(p, arps, 18))
     put(intro, 0, 0, None, 0, 0xF, 6)
-    put(intro, 0, 3, None, 0, 0xF, bpm)
-
-    groove = empty()
-    beat(groove)
-    bass(groove, chords_a)
-    chords_in(groove, chords_a, 2)
-    verse = empty()
-    beat(verse, True)
-    bass(verse, chords_a)
-    hook(verse, hook_a, 5)
-    chorus = empty()
-    beat(chorus)
-    bass(chorus, chords_b)
-    hook(chorus, hook_b, 5)
-    chorus2 = empty()
-    beat(chorus2, True)
-    bass(chorus2, chords_b)
-    hook(chorus2, [(r, n, ln) for r, n, ln in hook_b], 7)
-    quiet = empty()
-    chords_in(quiet, chords_b, 2)
-    for i, (root, _) in enumerate(chords_b):
-        put(quiet, i * 16, 1, root + "1", 4)
-        put(quiet, i * 16 + 8, 3, up(root + "2"), 7)
-    return title, [intro, groove, verse, chorus, chorus2, quiet], [0, 1, 2, 2, 3, 4, 1, 2, 3, 3, 5, 4]
+    put(intro, 0, 1, None, 0, 0xF, bpm)
+    build = part("kick", True, True, lambda p: arp(p, arps, 24))
+    verse = part("full", True, True, lambda p: melody(p, verse_tune))
+    chorus = part("full", True, True, lambda p: melody(p, hook))
+    chorus_end = part("fill", True, True, lambda p: melody(p, hook))
+    ride = part("fill", True, True, lambda p: arp(p, arps, 26))
+    broken = part(low=False, top=lambda p: melody(p, verse_tune))
+    return title, [intro, build, verse, chorus, chorus_end, ride, broken], [0, 1, 2, 2, 3, 4, 5, 2, 3, 4, 6, 3, 4, 5]
 
 
-MAJ, MIN, MAJ7 = 0x47, 0x37, 0x4B
+OCTAVES = [(0, 0), (2, 1), (4, 0), (6, 1), (8, 0), (10, 1), (12, 0), (14, 1)]
+DRIVING = [(0, 0), (2, 0), (3, 0), (4, 1), (6, 0), (8, 0), (10, 0), (11, 0), (12, 1), (14, 0)]
+LAZY = [(0, 0), (3, 0), (6, 1), (8, 0), (11, 0), (14, 1)]
 
 SONGS = [
-    ("salt_air", "SALT AIR", lambda: song(
-        "SALT AIR", 118,
-        [("D-", MAJ7), ("B-", MIN), ("G-", MAJ7), ("A-", MAJ)],
-        [("G-", MAJ7), ("A-", MAJ), ("F#", MIN), ("B-", MIN)],
-        [(0, "F#2", 6), (6, "A-2", 4), (10, "C#3", 6), (16, "B-2", 10), (28, "A-2", 4), (32, "B-2", 6), (38, "D-3", 4),
-         (42, "F#3", 6), (48, "E-3", 12)],
-        [(0, "D-3", 3), (3, "D-3", 3), (6, "B-2", 4), (12, "F#3", 4), (16, "E-3", 8), (24, "C#3", 8), (32, "C#3", 3),
-         (35, "C#3", 3), (38, "A-2", 4), (44, "E-3", 4), (48, "D-3", 14)],
-        [(0, 0), (3, 0), (6, 1), (8, 0), (11, 1), (14, 0)], (0, 7, 8))),
-    ("chrome_line", "CHROME LINE", lambda: song(
-        "CHROME LINE", 134,
-        [("E-", MIN), ("C-", MAJ), ("D-", MAJ), ("B-", MIN)],
-        [("C-", MAJ), ("D-", MAJ), ("E-", MIN), ("E-", MIN)],
-        [(0, "B-2", 2), (2, "E-3", 2), (4, "B-2", 2), (8, "G-2", 6), (16, "C-3", 4), (22, "G-2", 8), (32, "A-2", 2),
-         (34, "D-3", 2), (36, "A-2", 2), (40, "F#2", 6), (48, "B-2", 8), (58, "D-3", 6)],
-        [(0, "E-3", 6), (8, "G-3", 8), (16, "F#3", 6), (24, "D-3", 8), (32, "E-3", 4), (36, "D-3", 4), (40, "B-2", 4),
-         (44, "G-2", 4), (48, "E-3", 16)],
-        [(0, 0), (2, 0), (4, 1), (6, 0), (8, 0), (10, 0), (12, 1), (14, 0)], (0, 4, 8, 12))),
-    ("slow_tide", "SLOW TIDE", lambda: song(
-        "SLOW TIDE", 96,
-        [("F-", MAJ7), ("A-", MIN), ("A#", MAJ7), ("C-", MAJ)],
-        [("D-", MIN), ("A-", MIN), ("A#", MAJ7), ("C-", MAJ)],
-        [(2, "C-3", 8), (12, "A-2", 4), (18, "E-3", 10), (34, "D-3", 6), (40, "F-3", 6), (50, "E-3", 6), (56, "G-2", 8)],
-        [(0, "A-2", 4), (6, "D-3", 8), (16, "C-3", 6), (24, "E-3", 8), (32, "D-3", 4), (38, "F-3", 8), (48, "G-3", 6),
-         (56, "E-3", 8)],
-        [(0, 0), (7, 0), (10, 1)], (0, 10))),
+    ("neon_coast", "NEON COAST", lambda: song(
+        "NEON COAST", 104,
+        [("A-", MINOR), ("F-", MAJOR), ("C-", MAJOR), ("G-", MAJOR)],
+        [("A-2", "C-3", "E-3", "A-3"), ("F-2", "A-2", "C-3", "F-3"), ("C-3", "E-3", "G-3", "C-3"), ("G-2", "B-2", "D-3", "G-3")],
+        [(0, "E-3", 6), (8, "C-3", 4), (12, "D-3", 4), (16, "C-3", 10), (28, "A-2", 4), (32, "G-2", 6), (40, "C-3", 6),
+         (48, "D-3", 12)],
+        [(0, "A-3", 6), (6, "G-3", 2), (8, "E-3", 8), (16, "F-3", 6), (22, "E-3", 2), (24, "C-3", 8), (32, "E-3", 4),
+         (36, "G-3", 4), (40, "C-3", 8), (48, "D-3", 6), (54, "E-3", 2), (56, "B-2", 8)],
+        OCTAVES)),
+    ("night_fork", "NIGHT FORK", lambda: song(
+        "NIGHT FORK", 116,
+        [("E-", MINOR), ("C-", MAJOR), ("G-", MAJOR), ("D-", MAJOR)],
+        [("E-2", "G-2", "B-2", "E-3"), ("C-3", "E-3", "G-3", "C-3"), ("G-2", "B-2", "D-3", "G-3"), ("D-3", "F#3", "A-3", "D-3")],
+        [(0, "B-2", 3), (4, "B-2", 3), (8, "D-3", 4), (12, "E-3", 4), (16, "G-3", 8), (26, "E-3", 6), (32, "D-3", 3),
+         (36, "D-3", 3), (40, "B-2", 8), (48, "A-2", 4), (52, "F#2", 12)],
+        [(0, "E-3", 8), (8, "B-3", 8), (16, "A-3", 4), (20, "G-3", 4), (24, "E-3", 8), (32, "G-3", 8), (40, "D-3", 4),
+         (44, "G-3", 4), (48, "F#3", 12), (60, "D-3", 4)],
+        DRIVING)),
+    ("last_light", "LAST LIGHT", lambda: song(
+        "LAST LIGHT", 92,
+        [("D-", MINOR), ("A#", MAJOR), ("F-", MAJOR), ("C-", MAJOR)],
+        [("D-3", "F-3", "A-3", "D-3"), ("A#2", "D-3", "F-3", "A#3"), ("F-2", "A-2", "C-3", "F-3"), ("C-3", "E-3", "G-3", "C-3")],
+        [(2, "A-2", 10), (14, "D-3", 2), (18, "F-3", 12), (34, "E-3", 6), (40, "C-3", 8), (50, "D-3", 4), (56, "E-3", 8)],
+        [(0, "D-3", 4), (4, "F-3", 4), (8, "A-3", 8), (16, "A#3", 6), (22, "A-3", 2), (24, "F-3", 8), (32, "A-3", 8),
+         (40, "C-3", 8), (48, "G-3", 6), (54, "F-3", 4), (58, "E-3", 6)],
+        LAZY)),
 ]
 
 

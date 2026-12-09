@@ -1,7 +1,7 @@
 # Sundown Drive
 
 An arcade road game for the M-VAVE FM-1: a sunset coast, a fork to the pine hills or the red canyon, traffic,
-checkpoints against the clock, and three driving songs. Art, music and track are made for this project.
+checkpoints against the clock, and three synthwave tracks. Art, music and track are made for this project.
 
 **Version 0.1. Never run on hardware yet.**
 

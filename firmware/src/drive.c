@@ -61,7 +61,7 @@ static uint32_t last_frame, last_hud, save_at;
 
 typedef struct { uint8_t magic, ver, track, music, engine, pad[3]; int32_t best; } saved_t;
 #define SAVE_MAGIC 0x5Du
-#define SAVE_VER 1u
+#define SAVE_VER 2u
 
 static void changed(void) { save_at = fm1_ms + 4000u; if (!save_at) save_at = 1; }
 
@@ -272,11 +272,12 @@ static void app_init(void)
     saved_t s;
     int32_t t = 0;
     palette_set(1);
-    mp_req.width_q8 = 140;
+    mp_req.width_q8 = 100;
+    mp_req.interp = 1;                       /* smooth, not the Amiga's grit: these are synth pads */
     if (settings_load(&s, sizeof s) == 0 && s.magic == SAVE_MAGIC && s.ver == SAVE_VER) {
         t = s.track < NSTATIONS ? s.track : 0;
         snd.music = s.music <= 10u ? s.music : 8u;
-        snd.engine = s.engine <= 10u ? s.engine : 6u;
+        snd.engine = s.engine <= 10u ? s.engine : 5u;
         best = s.best > 0 ? s.best : 0;
     }
     game_build();
