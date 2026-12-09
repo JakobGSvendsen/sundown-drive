@@ -115,10 +115,12 @@ def s_pad(third):
     return norm(lowpass(stack(chord, n, (-0.008, 0.0, 0.008)), 1900, 0.1, loop=True), 120)
 
 
-def s_lead():                      # a wide saw lead: a short bright attack, then a loop
+def s_lead():                      # one steady pitch: a saw, a square and a little octave, nothing detuned
     n = 16384
-    y = lowpass(stack([C4], n, (-0.006, 0.0, 0.006)), 3400, 0.35, loop=True)
-    return norm(y, 120)
+    cycles = round(C4 * n / RATE)
+    x = [saw(cycles * i / n) + (0.5 if (cycles * i / n) % 1 < 0.5 else -0.5) + 0.25 * saw(2 * cycles * i / n)
+         for i in range(n)]
+    return norm(lowpass(x, 3000, 0.2, loop=True), 120)
 
 
 def s_pluck():
@@ -188,11 +190,11 @@ def arp(p, arps, vol):
 
 
 def melody(p, notes):
-    """(row, note, rows): vibrato on the long ones; the gaps answer with a quiet echo"""
+    """(row, note, rows): held at a steady pitch; the gaps answer with a quiet echo"""
     for k, (row, note, ln) in enumerate(notes):
         put(p, row, 3, note, LEAD)
         for r in range(row + 1, row + ln):
-            put(p, r, 3, None, 0, 0x4 if r > row + 2 else 0, 0x43 if r > row + 2 else 0)
+            put(p, r, 3)
         end = row + ln
         nxt = notes[k + 1][0] if k + 1 < len(notes) else 64
         if end < nxt:
